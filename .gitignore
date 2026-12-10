@@ -1,0 +1,12 @@
+# Build output (download the DLL from Releases, or run build.bat)
+*.dll
+*.exe
+*.obj
+*.lib
+*.exp
+*.pdb
+
+# Run output
+*.log
+*.dat
+scratch/
