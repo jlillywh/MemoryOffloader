@@ -94,15 +94,18 @@ Ensure you configure the following checkboxes in the GoldSim **Definition** tab:
 output_directory = scratch
 file_prefix = stochastic_data
 single_file = false
+write_csv = true
 log_level = 2
 ```
 
+**`write_csv`** (new in 1.1, default `true`): at each flush the DLL also writes the same records as CSV beside the `.dat` (`stochastic_data_R1.csv`, ..., or `stochastic_data.csv` in consolidated mode). Columns are `realization, time, v1 ... vN`; values are written with 17 significant digits, so they read back exactly as the doubles GoldSim sent. A CSV is about 2.3 times the size of its `.dat` and slower to write, so set `write_csv = false` for very large runs and read the `.dat` files instead.
+
 ### File Writing Strategies
 1.  **Realization-Split Mode (`single_file = false` - Recommended)**:
-    *   The DLL writes a separate binary file for each realization: `scratch\stochastic_data_R1.dat`, `scratch\stochastic_data_R2.dat`, etc.
+    *   The DLL writes a separate binary file for each realization: `scratch\stochastic_data_R1.dat`, `scratch\stochastic_data_R2.dat`, etc. (and `stochastic_data_R1.csv`, ... with `write_csv = true`).
     *   **Why**: Completely thread-safe. GoldSim threads can write in parallel to their own files with zero lock contention, maximizing CPU speed.
 2.  **Consolidated Mode (`single_file = true`)**:
-    *   Writes all realizations to `scratch\stochastic_data.dat`.
+    *   Writes all realizations to `scratch\stochastic_data.dat` (and `scratch\stochastic_data.csv` with `write_csv = true`).
     *   **Why**: Easy to handle as a single file, but uses internal C++ `std::mutex` locking which introduces small thread-waiting overhead during high-frequency parallel simulations.
 
 ---
@@ -128,7 +131,7 @@ To ensure the mathematical validity of environmental compliance models, the DLL 
 The DLL generates a local log file to trace execution states and capture OS-level disk errors. It automatically formats logs with milliseconds-precision timestamps:
 ```
 [2026-07-16 09:15:30.124] [INFO ] Loading configuration from: C:\Models\MemoryOffloader.cfg
-[2026-07-16 09:15:30.128] [INFO ] Configuration loaded: output_dir='scratch\', prefix='stochastic_data', single_file=0, log_level=2
+[2026-07-16 09:15:30.128] [INFO ] Configuration loaded: output_dir='scratch\', prefix='stochastic_data', single_file=0, write_csv=1, log_level=2
 [2026-07-16 09:15:30.130] [INFO ] Initializing simulation. Ensuring output directory exists: C:\Models\scratch\
 ```
 

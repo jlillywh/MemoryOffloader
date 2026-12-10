@@ -38,6 +38,7 @@ enum XFStatusID
 static std::string s_output_dir = ".\\";
 static std::string s_file_prefix = "offloaded_data";
 static bool s_single_file = false;
+static bool s_write_csv = true;   // also write each flushed block as CSV beside the .dat
 static int s_log_level = 2; // 0=OFF, 1=ERROR, 2=INFO, 3=DEBUG
 static bool s_config_loaded = false;
 
@@ -258,6 +259,10 @@ void LoadConfig()
         {
             s_single_file = (val == "true" || val == "1" || val == "yes");
         }
+        else if (key == "write_csv")
+        {
+            s_write_csv = (val == "true" || val == "1" || val == "yes");
+        }
         else if (key == "log_level")
         {
             try
@@ -271,8 +276,8 @@ void LoadConfig()
         }
     }
     
-    Log(2, "Configuration loaded: output_dir='%s', prefix='%s', single_file=%d, log_level=%d", 
-        s_output_dir.c_str(), s_file_prefix.c_str(), s_single_file, s_log_level);
+    Log(2, "Configuration loaded: output_dir='%s', prefix='%s', single_file=%d, write_csv=%d, log_level=%d", 
+        s_output_dir.c_str(), s_file_prefix.c_str(), s_single_file, s_write_csv, s_log_level);
     s_config_loaded = true;
 }
 
@@ -283,6 +288,62 @@ void SetGoldSimError(double* outargs, int* status, const char* msg)
     *(ULONG_PTR*)outargs = (ULONG_PTR)s_error_buf;
     *status = XF_FAILURE_WITH_MSG;
     Log(1, "GoldSim Error Set: %s", msg);
+}
+
+// Binary record header (see the README): int32 realization, float64 time, uint32 N, then N float64
+#pragma pack(push, 1)
+struct RecordHeader
+{
+    int32_t realization_id;
+    double current_timestep;
+    uint32_t data_length;
+};
+#pragma pack(pop)
+
+// Write buffered records as CSV text: "realization,time,v1..vN" (header only when the file is new or empty).
+// Values use %.17g, so they read back exactly as the doubles GoldSim sent.
+void WriteCsv(const std::string& csv_path, const std::vector<char>& data, bool append)
+{
+    FILE* f = nullptr;
+    if (fopen_s(&f, csv_path.c_str(), append ? "ab" : "wb") != 0 || !f)
+    {
+        Log(1, "MemoryOffloader: Failed to open CSV file: %s", csv_path.c_str());
+        return;
+    }
+    std::vector<char> io_buf(1 << 16);   // per call: realizations may flush on several threads at once
+    setvbuf(f, io_buf.data(), _IOFBF, io_buf.size());
+    fseek(f, 0, SEEK_END);
+    bool need_header = (ftell(f) == 0);
+
+    size_t pos = 0;
+    while (pos + sizeof(RecordHeader) <= data.size())
+    {
+        RecordHeader h;
+        memcpy(&h, data.data() + pos, sizeof(h));
+        pos += sizeof(h);
+        if (pos + h.data_length * sizeof(double) > data.size())
+        {
+            Log(1, "MemoryOffloader: CSV writer found a cut-short record in %s", csv_path.c_str());
+            break;
+        }
+        if (need_header)
+        {
+            fprintf(f, "realization,time");
+            for (uint32_t i = 1; i <= h.data_length; ++i) fprintf(f, ",v%u", i);
+            fprintf(f, "\r\n");
+            need_header = false;
+        }
+        fprintf(f, "%d,%.17g", h.realization_id, h.current_timestep);
+        for (uint32_t i = 0; i < h.data_length; ++i)
+        {
+            double v;
+            memcpy(&v, data.data() + pos + i * sizeof(double), sizeof(double));
+            fprintf(f, ",%.17g", v);
+        }
+        fprintf(f, "\r\n");
+        pos += h.data_length * sizeof(double);
+    }
+    fclose(f);
 }
 
 // Helper to flush memory buffer to disk
@@ -307,6 +368,10 @@ void FlushBuffer(int realization, const std::vector<char>& data)
         {
             Log(1, "MemoryOffloader: Failed to open single file for flushing: %s", dat_path.c_str());
         }
+        if (s_write_csv)
+        {
+            WriteCsv(full_output_path + s_file_prefix + ".csv", data, true);
+        }
     }
     else
     {
@@ -320,6 +385,10 @@ void FlushBuffer(int realization, const std::vector<char>& data)
         else
         {
             Log(1, "MemoryOffloader: Failed to open realization file for flushing: %s", dat_path.c_str());
+        }
+        if (s_write_csv)
+        {
+            WriteCsv(full_output_path + s_file_prefix + "_R" + std::to_string(realization) + ".csv", data, false);
         }
     }
 }
@@ -400,6 +469,11 @@ void Initialize(int* status, double* outargs)
             std::string err_msg = "MemoryOffloader: Failed to truncate output file: " + dat_path;
             SetGoldSimError(outargs, status, err_msg.c_str());
         }
+        if (s_write_csv)
+        {
+            std::string csv_path = full_output_path + s_file_prefix + ".csv";
+            if (fopen_s(&f, csv_path.c_str(), "wb") == 0 && f) fclose(f);
+        }
     }
 }
 
@@ -455,18 +529,8 @@ void Calculate(int* status, double* inargs, double* outargs)
         return;
     }
 
-    // 3. Prepare binary record payload
-    // Struct layout matching binary format specifications
-    #pragma pack(push, 1)
-    struct Header
-    {
-        int32_t realization_id;
-        double current_timestep;
-        uint32_t data_length;
-    };
-    #pragma pack(pop)
-
-    Header header;
+    // 3. Prepare binary record payload (layout: RecordHeader, then the values)
+    RecordHeader header;
     header.realization_id = realization;
     header.current_timestep = timestep;
     header.data_length = static_cast<uint32_t>(array_size);
@@ -475,7 +539,7 @@ void Calculate(int* status, double* inargs, double* outargs)
 
     // 4. Buffer the data in memory (append header and doubles)
     const char* header_ptr = reinterpret_cast<const char*>(&header);
-    tl_buf.data.insert(tl_buf.data.end(), header_ptr, header_ptr + sizeof(Header));
+    tl_buf.data.insert(tl_buf.data.end(), header_ptr, header_ptr + sizeof(RecordHeader));
 
     const char* data_ptr = reinterpret_cast<const char*>(array_data);
     tl_buf.data.insert(tl_buf.data.end(), data_ptr, data_ptr + array_size * sizeof(double));
@@ -524,7 +588,7 @@ extern "C" void __declspec(dllexport) MemoryOffloader(int methodID, int* status,
     switch (methodID)
     {
     case XF_REP_VERSION:
-        outargs[0] = 1.00; // Reporting DLL version
+        outargs[0] = 1.10; // Reporting DLL version
         *status = XF_SUCCESS;
         break;
 
