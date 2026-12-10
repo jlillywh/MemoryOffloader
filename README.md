@@ -78,7 +78,7 @@ To interface with `MemoryOffloader.dll`, create an **External (DLL) Element** in
 Ensure you configure the following checkboxes in the GoldSim **Definition** tab:
 
 *   **Run Cleanup after each realization**: **MUST BE CHECKED**. Because the DLL buffers data in memory to achieve high performance, GoldSim must call the cleanup function at the end of each realization to flush the buffer to disk (especially important when running out-of-process).
-*   **Run in separate process**: **Recommended**. GoldSim runs the DLL in a separate helper process, so a DLL problem cannot take down GoldSim itself.
+*   **Run in separate process**: **MUST BE CHECKED**. `MemoryOffloader.dll` is 64-bit and GoldSim is a 32-bit program, so GoldSim can only load it in its 64-bit helper process (`DLLServer64.exe`, installed with GoldSim); with this unchecked the DLL fails to load. It also keeps a DLL problem from taking down GoldSim itself.
 *   **Unload DLL after each use**: **MUST BE UNCHECKED**. Checking this forces the DLL to reload and clear its memory state on every single timestep, severely slowing down the simulation.
 
 *Note: In the DLL's internal handshake, it reports a dynamic input size (`-1`), allowing GoldSim models with different vector lengths to share the same DLL without compilation changes.*
