@@ -95,17 +95,20 @@ output_directory = scratch
 file_prefix = stochastic_data
 single_file = false
 write_csv = true
+csv_file =
 log_level = 2
 ```
 
-**`write_csv`** (new in 1.1, default `true`): at each flush the DLL also writes the same records as CSV beside the `.dat` (`stochastic_data_R1.csv`, ..., or `stochastic_data.csv` in consolidated mode). Columns are `realization, time, v1 ... vN`; values are written with 17 significant digits, so they read back exactly as the doubles GoldSim sent. A CSV is about 2.3 times the size of its `.dat` and slower to write, so set `write_csv = false` for very large runs and read the `.dat` files instead.
+**`write_csv`** (default `true`) and **`csv_file`**: the DLL also writes every realization to **one CSV**, by default `<file_prefix>_all.csv` in the DLL's folder (beside the model), or the path in `csv_file` (relative to the DLL's folder). Columns are `realization, time, v1 ... vN`; values have 17 significant digits, so they read back exactly as the doubles GoldSim sent. The CSV is about 2.3 times the size of the `.dat` data and slower to write, so set `write_csv = false` for very large runs and read the `.dat` files instead. Excel shows at most 1,048,576 rows.
+
+**When files start fresh:** with *Run in separate process*, GoldSim starts a new process and calls Initialize for **every realization**, so the DLL cannot clear shared files at Initialize. The combined CSV, and the consolidated `.dat` in `single_file = true` mode, are cleared when realization 1 (0 in a deterministic run) starts, and each realization is added at its end. A run that starts at a later realization (for example "Run the following realization only") adds to the existing files.
 
 ### File Writing Strategies
 1.  **Realization-Split Mode (`single_file = false` - Recommended)**:
-    *   The DLL writes a separate binary file for each realization: `scratch\stochastic_data_R1.dat`, `scratch\stochastic_data_R2.dat`, etc. (and `stochastic_data_R1.csv`, ... with `write_csv = true`).
+    *   The DLL writes a separate binary file for each realization: `scratch\stochastic_data_R1.dat`, `scratch\stochastic_data_R2.dat`, etc.
     *   **Why**: Completely thread-safe. GoldSim threads can write in parallel to their own files with zero lock contention, maximizing CPU speed.
 2.  **Consolidated Mode (`single_file = true`)**:
-    *   Writes all realizations to `scratch\stochastic_data.dat` (and `scratch\stochastic_data.csv` with `write_csv = true`).
+    *   Writes all realizations to `scratch\stochastic_data.dat`. (Before 1.2 this file was cleared at every Initialize, so in GoldSim only the last realization survived; 1.2 clears it when realization 1 starts.)
     *   **Why**: Easy to handle as a single file, but uses internal C++ `std::mutex` locking which introduces small thread-waiting overhead during high-frequency parallel simulations.
 
 ---
@@ -131,7 +134,7 @@ To ensure the mathematical validity of environmental compliance models, the DLL 
 The DLL generates a local log file to trace execution states and capture OS-level disk errors. It automatically formats logs with milliseconds-precision timestamps:
 ```
 [2026-07-16 09:15:30.124] [INFO ] Loading configuration from: C:\Models\MemoryOffloader.cfg
-[2026-07-16 09:15:30.128] [INFO ] Configuration loaded: output_dir='scratch\', prefix='stochastic_data', single_file=0, write_csv=1, log_level=2
+[2026-07-16 09:15:30.128] [INFO ] Configuration loaded: output_dir='scratch\', prefix='stochastic_data', single_file=0, write_csv=1, csv_file='', log_level=2
 [2026-07-16 09:15:30.130] [INFO ] Initializing simulation. Ensuring output directory exists: C:\Models\scratch\
 ```
 

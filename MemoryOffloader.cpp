@@ -38,7 +38,8 @@ enum XFStatusID
 static std::string s_output_dir = ".\\";
 static std::string s_file_prefix = "offloaded_data";
 static bool s_single_file = false;
-static bool s_write_csv = true;   // also write each flushed block as CSV beside the .dat
+static bool s_write_csv = true;   // also write every realization to one CSV
+static std::string s_csv_file = "";   // that CSV, relative to the DLL's folder; "" = <file_prefix>_all.csv
 static int s_log_level = 2; // 0=OFF, 1=ERROR, 2=INFO, 3=DEBUG
 static bool s_config_loaded = false;
 
@@ -259,6 +260,10 @@ void LoadConfig()
         {
             s_single_file = (val == "true" || val == "1" || val == "yes");
         }
+        else if (key == "csv_file")
+        {
+            s_csv_file = val;
+        }
         else if (key == "write_csv")
         {
             s_write_csv = (val == "true" || val == "1" || val == "yes");
@@ -276,8 +281,8 @@ void LoadConfig()
         }
     }
     
-    Log(2, "Configuration loaded: output_dir='%s', prefix='%s', single_file=%d, write_csv=%d, log_level=%d", 
-        s_output_dir.c_str(), s_file_prefix.c_str(), s_single_file, s_write_csv, s_log_level);
+    Log(2, "Configuration loaded: output_dir='%s', prefix='%s', single_file=%d, write_csv=%d, csv_file='%s', log_level=%d", 
+        s_output_dir.c_str(), s_file_prefix.c_str(), s_single_file, s_write_csv, s_csv_file.c_str(), s_log_level);
     s_config_loaded = true;
 }
 
@@ -346,6 +351,34 @@ void WriteCsv(const std::string& csv_path, const std::vector<char>& data, bool a
     fclose(f);
 }
 
+// The one CSV that collects every realization
+std::string CsvPath()
+{
+    return GetFullPath(s_csv_file.empty() ? s_file_prefix + "_all.csv" : s_csv_file);
+}
+
+// A run starts with realization 1 (0 in a deterministic run). With "Run in separate process" GoldSim
+// starts a new process, and calls Initialize, for EVERY realization, so the shared files cannot be
+// cleared in Initialize: that would wipe the realizations already written. Clear them here instead.
+void StartRunFiles()
+{
+    std::lock_guard<std::mutex> lock(s_write_mutex);
+    FILE* f = nullptr;
+    if (s_write_csv)
+    {
+        std::string csv_path = CsvPath();
+        if (fopen_s(&f, csv_path.c_str(), "wb") == 0 && f) fclose(f);
+        else Log(1, "MemoryOffloader: Failed to start CSV file: %s", csv_path.c_str());
+    }
+    if (s_single_file)
+    {
+        std::string dat_path = GetFullPath(s_output_dir) + s_file_prefix + ".dat";
+        if (fopen_s(&f, dat_path.c_str(), "wb") == 0 && f) fclose(f);
+        else Log(1, "MemoryOffloader: Failed to start output file: %s", dat_path.c_str());
+    }
+    Log(2, "New run (realization 1): output files started.");
+}
+
 // Helper to flush memory buffer to disk
 void FlushBuffer(int realization, const std::vector<char>& data)
 {
@@ -368,10 +401,6 @@ void FlushBuffer(int realization, const std::vector<char>& data)
         {
             Log(1, "MemoryOffloader: Failed to open single file for flushing: %s", dat_path.c_str());
         }
-        if (s_write_csv)
-        {
-            WriteCsv(full_output_path + s_file_prefix + ".csv", data, true);
-        }
     }
     else
     {
@@ -386,10 +415,11 @@ void FlushBuffer(int realization, const std::vector<char>& data)
         {
             Log(1, "MemoryOffloader: Failed to open realization file for flushing: %s", dat_path.c_str());
         }
-        if (s_write_csv)
-        {
-            WriteCsv(full_output_path + s_file_prefix + "_R" + std::to_string(realization) + ".csv", data, false);
-        }
+    }
+    if (s_write_csv)
+    {
+        std::lock_guard<std::mutex> lock(s_write_mutex);
+        WriteCsv(CsvPath(), data, true);
     }
 }
 
@@ -450,31 +480,6 @@ void Initialize(int* status, double* outargs)
         return;
     }
 
-    // In single file mode, truncate the file on initialization to clear previous simulation runs
-    if (s_single_file)
-    {
-        std::string dat_path = full_output_path + s_file_prefix + ".dat";
-        if (log_init)
-        {
-            Log(2, "Single file mode active. Truncating target file: %s", dat_path.c_str());
-        }
-        
-        FILE* f = nullptr;
-        if (fopen_s(&f, dat_path.c_str(), "wb") == 0 && f)
-        {
-            fclose(f);
-        }
-        else
-        {
-            std::string err_msg = "MemoryOffloader: Failed to truncate output file: " + dat_path;
-            SetGoldSimError(outargs, status, err_msg.c_str());
-        }
-        if (s_write_csv)
-        {
-            std::string csv_path = full_output_path + s_file_prefix + ".csv";
-            if (fopen_s(&f, csv_path.c_str(), "wb") == 0 && f) fclose(f);
-        }
-    }
 }
 
 void Calculate(int* status, double* inargs, double* outargs)
@@ -521,6 +526,10 @@ void Calculate(int* status, double* inargs, double* outargs)
             tl_buf.data.clear();
         }
         tl_buf.realization_id = realization;
+        if (realization <= 1)
+        {
+            StartRunFiles();
+        }
     }
 
     if (array_size <= 0)
@@ -588,7 +597,7 @@ extern "C" void __declspec(dllexport) MemoryOffloader(int methodID, int* status,
     switch (methodID)
     {
     case XF_REP_VERSION:
-        outargs[0] = 1.10; // Reporting DLL version
+        outargs[0] = 1.20; // Reporting DLL version
         *status = XF_SUCCESS;
         break;
 
